@@ -88,9 +88,15 @@ bogus_answer() {
         | grep -oE '/#/[^ ]*' | cut -d/ -f3 | while read -r ip; do valid_ip "$1" "${ip}" && echo "${ip}"; done | head -n 1
 }
 bogus_stale=0
+bogus_pinned=0
 if [[ -f "${CWD}/docker-compose.yml" ]] && docker inspect dnsmasq-bogus >/dev/null 2>&1; then
     b4=$(bogus_answer 4); b6=$(bogus_answer 6)
-    if [[ "${b4}" != "${EXTIP}" || "${b6}" != "${EXTIP6}" ]]; then
+    # dnsmasq-bogus answering 0.0.0.0 is pinned on purpose: since sniproxy was retired nothing
+    # listens for unauthorised clients, so the answer no longer has to follow this host's IP, and
+    # the container is then owned by the fleet manifest (docker run), which compose cannot recreate.
+    if docker inspect -f '{{range .Config.Cmd}}{{.}} {{end}}' dnsmasq-bogus 2>/dev/null | grep -q '/#/0\.0\.0\.0'; then
+        bogus_pinned=1
+    elif [[ "${b4}" != "${EXTIP}" || "${b6}" != "${EXTIP6}" ]]; then
         bogus_stale=1
         # a recreate that keeps failing would otherwise be retried (and logged) every minute
         mark=/run/netflix-proxy-extip.bogusfail
@@ -108,7 +114,7 @@ if [[ "${DRY_RUN}" == 1 ]]; then
 fi
 
 compose() { if command -v docker-compose >/dev/null 2>&1; then docker-compose "$@"; else docker compose "$@"; fi; }
-if [[ -f "${CWD}/docker-compose.yml" ]]; then
+if [[ -f "${CWD}/docker-compose.yml" && ${bogus_pinned} == 0 ]]; then
     if (cd "${CWD}" && EXTIP=${EXTIP} EXTIP6=${EXTIP6} compose up -d --no-deps dnsmasq-bogus-service) >/dev/null 2>&1; then
         rm -f /run/netflix-proxy-extip.bogusfail
         log "dnsmasq-bogus recreated, now answering ${EXTIP}${EXTIP6:+ / ${EXTIP6}}"
